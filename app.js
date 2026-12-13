@@ -54,9 +54,14 @@
 
   const state = {
     mode: "none", // "none" | "ble" | "serial" | "demo"
+    connectAttemptId: 0,
+    manualDisconnect: false,
     bleDevice: null,
     bleWriteChar: null,
     bleNotifyChars: [],
+    bleReconnectAttempts: 0,
+    bleReconnectPromise: null,
+    bleDisconnectListener: null,
     serialPort: null,
     serialWriter: null,
     serialReader: null,
@@ -79,6 +84,7 @@
   const connectSerialBtn = document.getElementById("connectSerialBtn");
   const disconnectBtn = document.getElementById("disconnectBtn");
   const demoToggleBtn = document.getElementById("demoToggleBtn");
+  const enableBleNotify = document.getElementById("enableBleNotify");
   const customServiceUuid = document.getElementById("customServiceUuid");
   const customCharUuid = document.getElementById("customCharUuid");
   const allOnBtn = document.getElementById("allOnBtn");
@@ -282,6 +288,10 @@
     const bytes = encoder.encode(text);
 
     if (state.mode === "ble") {
+      if (state.bleDevice && !state.bleDevice.gatt?.connected) {
+        appendLog("sys", "BLE link dropped — reconnecting before send...");
+        await reconnectBle(state.bleDevice, state.connectAttemptId);
+      }
       if (!state.bleWriteChar) {
         appendLog("err", "No writable BLE characteristic available.");
         return false;
@@ -349,17 +359,172 @@
     }
   }
 
+  function reconnectBle(device, attemptId) {
+    if (state.bleReconnectPromise) return state.bleReconnectPromise;
+    state.bleReconnectPromise = establishBleGatt(device, attemptId, true).finally(() => {
+      state.bleReconnectPromise = null;
+    });
+    return state.bleReconnectPromise;
+  }
+
+  function detachBleDisconnectListener() {
+    if (state.bleDevice && state.bleDisconnectListener) {
+      state.bleDevice.removeEventListener("gattserverdisconnected", state.bleDisconnectListener);
+    }
+    state.bleDisconnectListener = null;
+  }
+
+  async function establishBleGatt(device, attemptId, isReconnect = false) {
+    const server = await connectGattWithRetry(device);
+    if (attemptId !== state.connectAttemptId) {
+      try {
+        device.gatt.disconnect();
+      } catch {}
+      return false;
+    }
+
+    let services = [];
+    try {
+      services = await server.getPrimaryServices();
+    } catch (svcErr) {
+      if (svcErr?.name === "NotFoundError") {
+        services = [];
+      } else {
+        throw svcErr;
+      }
+    }
+
+    if (attemptId !== state.connectAttemptId) return false;
+
+    let writeChar = null;
+    const notifyChars = [];
+    const preferredCharUuid = normalizeUuidInput(customCharUuid.value);
+
+    for (const service of services) {
+      const svcUuid = service.uuid.toLowerCase();
+      const chars = await service.getCharacteristics();
+      if (attemptId !== state.connectAttemptId) return false;
+
+      if (!isReconnect) {
+        const charNames = chars.map((c) => {
+          const flags = [];
+          if (c.properties.write || c.properties.writeWithoutResponse) flags.push("write");
+          if (c.properties.notify || c.properties.indicate) flags.push("notify");
+          if (c.properties.read) flags.push("read");
+          return `${c.uuid} [${flags.join("/") || "none"}]`;
+        });
+        appendLog("sys", `BLE service ${svcUuid}: ${charNames.join(", ") || "no chars"}`);
+      }
+
+      if (STANDARD_GAP_GATT.has(svcUuid)) continue;
+
+      for (const ch of chars) {
+        const uuid = ch.uuid.toLowerCase();
+        if (ch.properties.notify || ch.properties.indicate) {
+          notifyChars.push(ch);
+        }
+        if (ch.properties.write || ch.properties.writeWithoutResponse) {
+          if (preferredCharUuid && uuid === preferredCharUuid) {
+            writeChar = ch;
+          } else if (!writeChar && KNOWN_WRITE_CHARS.includes(uuid)) {
+            writeChar = ch;
+          } else if (!writeChar) {
+            writeChar = ch;
+          }
+        }
+      }
+    }
+
+    if (!writeChar) {
+      throw new Error(`No writable BLE UART service matched "${device.name || "device"}".`);
+    }
+
+    if (enableBleNotify?.checked) {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      for (const ch of notifyChars) {
+        try {
+          await ch.startNotifications();
+          ch.addEventListener("characteristicvaluechanged", (event) => {
+            const text = decoder.decode(event.target.value);
+            if (text) appendLog("rx", `RX: ${text.trimEnd()}`);
+          });
+        } catch {
+          // Ignore non-subscribable characteristics
+        }
+      }
+    }
+
+    if (attemptId !== state.connectAttemptId) return false;
+
+    detachBleDisconnectListener();
+    const onDisconnected = () => {
+      if (state.manualDisconnect || state.bleDevice !== device) return;
+      state.bleWriteChar = null;
+      state.bleNotifyChars = [];
+
+      if (state.mode === "ble" && state.bleReconnectAttempts < 2) {
+        state.bleReconnectAttempts += 1;
+        const retryNum = state.bleReconnectAttempts;
+        appendLog("sys", `BLE disconnected (${device.name || "device"}) — auto-reconnecting (${retryNum}/2)...`);
+        setTimeout(async () => {
+          if (state.manualDisconnect || state.bleDevice !== device || attemptId !== state.connectAttemptId) {
+            return;
+          }
+          try {
+            await reconnectBle(device, attemptId);
+          } catch (reErr) {
+            if (retryNum >= 2) {
+              state.mode = "none";
+              state.bleDevice = null;
+              detachBleDisconnectListener();
+              updateConnectionUI();
+              appendLog("err", `BLE lost connection (${reErr.message || reErr}).`);
+              showNotice(
+                `"${device.name || "BLE device"}" connected then dropped repeatedly. On Windows, remove "${device.name || "HC-05"}" from Windows Bluetooth Settings if paired there, check 5V/3.3V power to the module, or try Classic SPP/COM.`,
+                "serial" in navigator
+                  ? { label: "Try Classic HC-05 (SPP / COM)", onClick: connectSerial }
+                  : null
+              );
+            }
+          }
+        }, 450);
+      } else {
+        state.mode = "none";
+        state.bleDevice = null;
+        detachBleDisconnectListener();
+        updateConnectionUI();
+        appendLog("sys", `BLE disconnected (${device.name || "device"}).`);
+      }
+    };
+
+    state.bleDisconnectListener = onDisconnected;
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+
+    state.mode = "ble";
+    state.bleDevice = device;
+    state.bleWriteChar = writeChar;
+    state.bleNotifyChars = notifyChars;
+    if (!isReconnect) state.bleReconnectAttempts = 0;
+    updateConnectionUI();
+    appendLog(
+      "sys",
+      `${isReconnect ? "Reconnected" : "Connected"} BLE: ${device.name || "Unnamed"} (write char ${writeChar.uuid})`
+    );
+    return true;
+  }
+
   async function connectBLE() {
     if (!("bluetooth" in navigator)) {
       appendLog("err", "Web Bluetooth is not supported in this browser.");
       return;
     }
 
+    const attemptId = ++state.connectAttemptId;
+    state.manualDisconnect = false;
     let selectedDevice = null;
     let stage = "select";
 
     try {
-      await disconnectAll(true);
       showNotice("");
 
       const optionalServices = [...KNOWN_BLE_SERVICES];
@@ -373,95 +538,21 @@
         acceptAllDevices: true,
         optionalServices,
       });
-      selectedDevice = device;
 
-      device.addEventListener("gattserverdisconnected", () => {
-        if (state.mode === "ble") {
-          appendLog("sys", `BLE disconnected (${device.name || "device"}).`);
-          state.mode = "none";
-          state.bleDevice = null;
-          state.bleWriteChar = null;
-          state.bleNotifyChars = [];
-          updateConnectionUI();
-        }
-      });
+      if (attemptId !== state.connectAttemptId) {
+        return;
+      }
+
+      selectedDevice = device;
+      await disconnectAll(true);
+      state.manualDisconnect = false;
 
       stage = "gatt";
       appendLog("sys", `Connecting GATT to ${device.name || "selected device"}...`);
-      const server = await connectGattWithRetry(device);
-
-      stage = "services";
-      let services = [];
-      try {
-        services = await server.getPrimaryServices();
-      } catch (svcErr) {
-        if (svcErr?.name === "NotFoundError") {
-          services = [];
-        } else {
-          throw svcErr;
-        }
-      }
-
-      let writeChar = null;
-      const notifyChars = [];
-      const preferredCharUuid = normalizeUuidInput(customCharUuid.value);
-
-      for (const service of services) {
-        const svcUuid = service.uuid.toLowerCase();
-        const chars = await service.getCharacteristics();
-        const charNames = chars.map((c) => {
-          const flags = [];
-          if (c.properties.write || c.properties.writeWithoutResponse) flags.push("write");
-          if (c.properties.notify || c.properties.indicate) flags.push("notify");
-          if (c.properties.read) flags.push("read");
-          return `${c.uuid} [${flags.join("/") || "none"}]`;
-        });
-        appendLog("sys", `BLE service ${svcUuid}: ${charNames.join(", ") || "no chars"}`);
-
-        if (STANDARD_GAP_GATT.has(svcUuid)) continue;
-
-        for (const ch of chars) {
-          const uuid = ch.uuid.toLowerCase();
-          if (ch.properties.notify || ch.properties.indicate) {
-            notifyChars.push(ch);
-          }
-          if (ch.properties.write || ch.properties.writeWithoutResponse) {
-            if (preferredCharUuid && uuid === preferredCharUuid) {
-              writeChar = ch;
-            } else if (!writeChar && KNOWN_WRITE_CHARS.includes(uuid)) {
-              writeChar = ch;
-            } else if (!writeChar) {
-              writeChar = ch;
-            }
-          }
-        }
-      }
-
-      if (!writeChar) {
-        throw new Error(
-          `No writable BLE UART service matched "${device.name || "device"}".`
-        );
-      }
-
-      for (const ch of notifyChars) {
-        try {
-          await ch.startNotifications();
-          ch.addEventListener("characteristicvaluechanged", (event) => {
-            const text = decoder.decode(event.target.value);
-            if (text) appendLog("rx", `RX: ${text.trimEnd()}`);
-          });
-        } catch {
-          // Some characteristics advertise notify without allowing subscriptions; ignore non-fatal errors
-        }
-      }
-
-      state.mode = "ble";
-      state.bleDevice = device;
-      state.bleWriteChar = writeChar;
-      state.bleNotifyChars = notifyChars;
-      updateConnectionUI();
-      appendLog("sys", `Connected BLE: ${device.name || "Unnamed"} (write char ${writeChar.uuid})`);
+      await establishBleGatt(device, attemptId, false);
     } catch (err) {
+      if (attemptId !== state.connectAttemptId) return;
+
       if (err?.name === "NotFoundError" && stage === "select") {
         appendLog("sys", "BLE selection canceled.");
         return;
@@ -475,10 +566,7 @@
         userMsg =
           `Could not connect to "${devName}" as BLE (${err.message || err}). ` +
           `Standard HC-05/HC-06 uses Classic Bluetooth SPP (not BLE): pair it in Windows Bluetooth Settings first (PIN 1234/0000), then click "Connect Classic HC-05 / HC-06 (SPP / COM)". ` +
-          `If it is a BLE clone with a non-standard UUID, enter its Service & Characteristic UUIDs below.`;
-      } else if (stage === "services") {
-        userMsg +=
-          " Open the Custom BLE UUID section below and enter the module's Service & Write Characteristic UUIDs (visible in nRF Connect).";
+          `If it is a BLE clone, make sure it is NOT paired in Windows Bluetooth Settings and check its power supply.`;
       }
 
       appendLog("err", `BLE error (${stage}): ${err.message || err}`);
@@ -546,8 +634,9 @@
       return;
     }
 
+    const attemptId = ++state.connectAttemptId;
+
     try {
-      await disconnectAll(true);
       showNotice("");
 
       const baudRate = Number(baudSelect.value) || 9600;
@@ -567,6 +656,9 @@
           throw optErr;
         }
       }
+
+      if (attemptId !== state.connectAttemptId) return;
+      await disconnectAll(true);
 
       await port.open({ baudRate });
       const info = typeof port.getInfo === "function" ? port.getInfo() : {};
@@ -590,6 +682,7 @@
 
       startSerialReadLoop(port);
     } catch (err) {
+      if (attemptId !== state.connectAttemptId) return;
       if (err?.name !== "NotFoundError") {
         appendLog("err", `Serial error: ${err.message || err}`);
         showNotice(
@@ -603,6 +696,7 @@
 
   async function disconnectAll(silent = false) {
     const prevMode = state.mode;
+    state.manualDisconnect = true;
     state.mode = "none";
 
     if (state.serialReader) {
@@ -626,14 +720,18 @@
       state.serialPort = null;
     }
 
-    if (state.bleDevice?.gatt?.connected) {
-      try {
-        state.bleDevice.gatt.disconnect();
-      } catch {}
-    }
+    const oldBle = state.bleDevice;
+    detachBleDisconnectListener();
     state.bleDevice = null;
     state.bleWriteChar = null;
     state.bleNotifyChars = [];
+    state.bleReconnectAttempts = 0;
+
+    if (oldBle?.gatt?.connected) {
+      try {
+        oldBle.gatt.disconnect();
+      } catch {}
+    }
 
     updateConnectionUI();
     if (!silent && prevMode !== "none" && prevMode !== "demo") {

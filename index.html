@@ -88,7 +88,11 @@
             <p class="muted small">Note: Mobile browsers only support BLE (Web Bluetooth), not Classic Bluetooth SPP.</p>
           </div>
           <div class="uuid-box">
-            <strong>Optional BLE Service / Write UUID Override</strong>
+            <strong>BLE Options &amp; Custom UUID Override</strong>
+            <label class="checkbox-row">
+              <input id="enableBleNotify" type="checkbox" />
+              <span>Subscribe to BLE RX notifications (leave off if module disconnects right after connecting)</span>
+            </label>
             <label>
               Service UUID
               <input id="customServiceUuid" type="text" placeholder="e.g. 0000ffe0-0000-1000-8000-00805f9b34fb" />

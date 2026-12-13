@@ -338,6 +338,15 @@ input[type="text"]:focus {
   font-size: 0.8rem;
 }
 
+.uuid-box label.checkbox-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: #cbd5e1;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
 /* Toolbar */
 .toolbar {
   display: flex;
