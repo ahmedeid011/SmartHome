@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Home 8051 — Bluetooth Control</title>
-  <link rel="stylesheet" href="style.css?v=2.2" />
+  <link rel="stylesheet" href="style.css?v=2.3" />
 </head>
 <body>
   <div class="app-shell">
@@ -192,24 +192,25 @@
         </div>
       </article>
 
-      <!-- Second LED Card -->
-      <article class="card" id="card-led2" data-state="off">
+      <!-- Buzzer Card -->
+      <article class="card" id="card-buzzer" data-state="off">
         <div class="card-head">
-          <div class="device-icon icon-led2" aria-hidden="true">
+          <div class="device-icon icon-buzzer" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <path d="M8 13a4 4 0 1 1 8 0v4H8v-4z" />
-              <path d="M7 17h10M10 17v4m4-4v4" />
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+              <path d="M18.5 5.5a9 9 0 0 1 0 13" />
             </svg>
           </div>
-          <span class="state-pill" id="pill-led2">OFF</span>
+          <span class="state-pill" id="pill-buzzer">OFF</span>
         </div>
-        <h3>LED 2</h3>
-        <p class="pin-tag">Pin <code>P2.3</code> &middot; Relay 3 / LED</p>
+        <h3>Buzzer</h3>
+        <p class="pin-tag">Pin <code>P2.3</code> &middot; Alarm / Alert</p>
         <div class="card-actions">
-          <button class="btn btn-on" type="button" data-device="led2" data-cmd="7" data-action="on">
+          <button class="btn btn-on" type="button" data-device="buzzer" data-cmd="7" data-action="on">
             Turn ON <code>7</code>
           </button>
-          <button class="btn btn-off" type="button" data-device="led2" data-cmd="8" data-action="off">
+          <button class="btn btn-off" type="button" data-device="buzzer" data-cmd="8" data-action="off">
             Turn OFF <code>8</code>
           </button>
         </div>
@@ -241,7 +242,7 @@
           </div>
           <div class="pin-box" id="pin-p23">
             <span class="pin-name">P2.3</span>
-            <span class="pin-label">LED 2</span>
+            <span class="pin-label">Buzzer</span>
             <span class="pin-val">1 (HIGH)</span>
           </div>
         </div>
@@ -264,6 +265,6 @@
     </section>
   </div>
 
-  <script src="app.js?v=2.2"></script>
+  <script src="app.js?v=2.3"></script>
 </body>
 </html>

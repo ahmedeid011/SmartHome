@@ -443,6 +443,19 @@ input[type="text"]:focus {
   animation: pulse-blink 0.9s steps(2, start) infinite;
 }
 
+.card[data-state="on"] .icon-buzzer svg {
+  animation: buzzer-ring 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes buzzer-ring {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.1);
+  }
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);

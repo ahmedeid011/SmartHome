@@ -48,8 +48,8 @@
     "4": "Light OFF (P2.1 = HIGH)",
     "5": "LED 1 Blink START (P2.2)",
     "6": "LED 1 Blink STOP / OFF (P2.2 = HIGH)",
-    "7": "LED 2 ON (P2.3 = LOW)",
-    "8": "LED 2 OFF (P2.3 = HIGH)",
+    "7": "Buzzer ON (P2.3 = LOW)",
+    "8": "Buzzer OFF (P2.3 = HIGH)",
   };
 
   const state = {
@@ -70,7 +70,7 @@
       fan: "off",
       light: "off",
       led1: "off",
-      led2: "off",
+      buzzer: "off",
     },
     sendQueue: Promise.resolve(),
   };
@@ -243,7 +243,7 @@
       fan: { on: "ON", off: "OFF" },
       light: { on: "ON", off: "OFF" },
       led1: { blink: "BLINKING", off: "OFF" },
-      led2: { on: "ON", off: "OFF" },
+      buzzer: { on: "ON", off: "OFF" },
     };
 
     for (const [key, val] of Object.entries(state.devices)) {
@@ -261,7 +261,7 @@
       { bit: 0, key: "fan", id: "pin-p20" },
       { bit: 1, key: "light", id: "pin-p21" },
       { bit: 2, key: "led1", id: "pin-p22" },
-      { bit: 3, key: "led2", id: "pin-p23" },
+      { bit: 3, key: "buzzer", id: "pin-p23" },
     ];
 
     for (const pin of pinMap) {
@@ -307,10 +307,10 @@
         state.devices.led1 = "off";
         break;
       case "7":
-        state.devices.led2 = "on";
+        state.devices.buzzer = "on";
         break;
       case "8":
-        state.devices.led2 = "off";
+        state.devices.buzzer = "off";
         break;
       default:
         break;
@@ -923,5 +923,5 @@
   checkBrowserCapabilities();
   updateConnectionUI();
   updateDeviceCardsAndPins();
-  appendLog("sys", "Ready (v2.2). Connect your Bluetooth module or enable Demo Mode.");
+  appendLog("sys", "Ready (v2.3). Connect your Bluetooth module or enable Demo Mode.");
 })();
