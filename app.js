@@ -608,16 +608,16 @@
         const brave = await isBraveBrowser();
         const blockedByBrowser =
           /disabled|not allowed|unavailable|permission/i.test(rawMsg) ||
-          (elapsedMs < 150 && !/cancel/i.test(rawMsg));
+          elapsedMs < 200;
 
         if (blockedByBrowser) {
           const hint = brave
-            ? `Brave blocked Web Bluetooth (${rawMsg || "disabled by default"}). Enable brave://flags/#brave-web-bluetooth-api and Relaunch Brave, or open this page in Chrome / Edge.`
-            : `Browser blocked Web Bluetooth (${rawMsg || "No Bluetooth adapter / permission denied"}). Check OS Bluetooth & browser site permissions, or use Chrome / Edge.`;
+            ? `Brave blocked Web Bluetooth in ${elapsedMs}ms (${rawMsg || "disabled by default"}). Go to brave://flags → search "Web Bluetooth" → Enabled → Relaunch, or open this page in Chrome / Edge.`
+            : `Browser blocked Web Bluetooth in ${elapsedMs}ms (${rawMsg || "No picker shown"}). Check Bluetooth & site permissions or open this page in Chrome / Edge.`;
           appendLog("err", hint);
           showNotice(hint);
         } else {
-          appendLog("sys", "BLE selection canceled.");
+          appendLog("sys", `BLE selection canceled (${rawMsg || "chooser closed"}).`);
         }
         return;
       }
@@ -866,5 +866,5 @@
   checkBrowserCapabilities();
   updateConnectionUI();
   updateDeviceCardsAndPins();
-  appendLog("sys", "Ready. Connect your Bluetooth module or enable Demo Mode.");
+  appendLog("sys", "Ready (v2.1). Connect your Bluetooth module or enable Demo Mode.");
 })();
