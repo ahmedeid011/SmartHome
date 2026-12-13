@@ -1,0 +1,582 @@
+(() => {
+  "use strict";
+
+  // Known UART-over-BLE services (HM-10 / AT-09 / JDY-08, Nordic UART, FFF0)
+  const KNOWN_BLE_SERVICES = [
+    "0000ffe0-0000-1000-8000-00805f9b34fb",
+    "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+    "0000fff0-0000-1000-8000-00805f9b34fb",
+  ];
+
+  const KNOWN_WRITE_CHARS = [
+    "0000ffe1-0000-1000-8000-00805f9b34fb",
+    "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+    "0000fff2-0000-1000-8000-00805f9b34fb",
+    "0000fff1-0000-1000-8000-00805f9b34fb",
+  ];
+
+  const COMMAND_DESCRIPTIONS = {
+    "1": "Fan ON (P2.0 = LOW)",
+    "2": "Fan OFF (P2.0 = HIGH)",
+    "3": "Light ON (P2.1 = LOW)",
+    "4": "Light OFF (P2.1 = HIGH)",
+    "5": "LED 1 Blink START (P2.2)",
+    "6": "LED 1 Blink STOP / OFF (P2.2 = HIGH)",
+    "7": "LED 2 ON (P2.3 = LOW)",
+    "8": "LED 2 OFF (P2.3 = HIGH)",
+  };
+
+  const state = {
+    mode: "none", // "none" | "ble" | "serial" | "demo"
+    bleDevice: null,
+    bleWriteChar: null,
+    bleNotifyChars: [],
+    serialPort: null,
+    serialWriter: null,
+    serialReader: null,
+    devices: {
+      fan: "off",
+      light: "off",
+      led1: "off",
+      led2: "off",
+    },
+    sendQueue: Promise.resolve(),
+  };
+
+  // Elements
+  const connectionBadge = document.getElementById("connectionBadge");
+  const connectionText = document.getElementById("connectionText");
+  const deviceMeta = document.getElementById("deviceMeta");
+  const browserNotice = document.getElementById("browserNotice");
+  const baudSelect = document.getElementById("baudSelect");
+  const connectBleBtn = document.getElementById("connectBleBtn");
+  const connectSerialBtn = document.getElementById("connectSerialBtn");
+  const disconnectBtn = document.getElementById("disconnectBtn");
+  const demoToggleBtn = document.getElementById("demoToggleBtn");
+  const customServiceUuid = document.getElementById("customServiceUuid");
+  const customCharUuid = document.getElementById("customCharUuid");
+  const allOnBtn = document.getElementById("allOnBtn");
+  const allOffBtn = document.getElementById("allOffBtn");
+  const rawSendForm = document.getElementById("rawSendForm");
+  const rawInput = document.getElementById("rawInput");
+  const clearLogBtn = document.getElementById("clearLogBtn");
+  const logBox = document.getElementById("logBox");
+  const p2Hex = document.getElementById("p2Hex");
+
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+
+  function formatTime() {
+    const now = new Date();
+    return now.toTimeString().slice(0, 8);
+  }
+
+  function appendLog(kind, message) {
+    const line = document.createElement("div");
+    line.className = `log-line log-${kind}`;
+
+    const timeSpan = document.createElement("span");
+    timeSpan.className = "log-time";
+    timeSpan.textContent = `[${formatTime()}]`;
+
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = message;
+
+    line.appendChild(timeSpan);
+    line.appendChild(msgSpan);
+    logBox.appendChild(line);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function showNotice(text) {
+    if (!text) {
+      browserNotice.hidden = true;
+      browserNotice.textContent = "";
+      return;
+    }
+    browserNotice.hidden = false;
+    browserNotice.textContent = text;
+  }
+
+  function checkBrowserCapabilities() {
+    const warnings = [];
+    if (!window.isSecureContext) {
+      warnings.push("Bluetooth APIs require HTTPS (such as GitHub Pages) or localhost.");
+    }
+    if (!("bluetooth" in navigator)) {
+      connectBleBtn.disabled = true;
+      warnings.push("Web Bluetooth (HM-10/BLE) is not supported in this browser; try Chrome or Edge.");
+    }
+    if (!("serial" in navigator)) {
+      connectSerialBtn.disabled = true;
+      warnings.push("Web Serial (HC-05/HC-06 COM port) requires desktop Chrome or Edge.");
+    }
+    if (warnings.length > 0) {
+      showNotice(warnings.join(" "));
+    }
+  }
+
+  function updateConnectionUI() {
+    connectionBadge.className = "badge";
+    if (state.mode === "ble") {
+      connectionBadge.classList.add("badge-online");
+      connectionText.textContent = `BLE: ${state.bleDevice?.name || "Connected"}`;
+      deviceMeta.textContent = `Connected via Web Bluetooth (${state.bleDevice?.name || "BLE UART"}).`;
+      disconnectBtn.disabled = false;
+      demoToggleBtn.textContent = "Demo Mode: Off";
+    } else if (state.mode === "serial") {
+      connectionBadge.classList.add("badge-online");
+      connectionText.textContent = `Serial: ${baudSelect.value} baud`;
+      deviceMeta.textContent = `Connected via Bluetooth/USB COM Port at ${baudSelect.value} baud (8N1).`;
+      disconnectBtn.disabled = false;
+      demoToggleBtn.textContent = "Demo Mode: Off";
+    } else if (state.mode === "demo") {
+      connectionBadge.classList.add("badge-demo");
+      connectionText.textContent = "Demo Mode";
+      deviceMeta.textContent = "Simulated mode active — buttons preview 8051 Port 2 states without hardware.";
+      disconnectBtn.disabled = true;
+      demoToggleBtn.textContent = "Demo Mode: On";
+    } else {
+      connectionBadge.classList.add("badge-offline");
+      connectionText.textContent = "Disconnected";
+      deviceMeta.textContent =
+        "Choose BLE (HM-10 / AT-09) for mobile & desktop, or Bluetooth COM (HC-05 / HC-06) on desktop Chrome/Edge.";
+      disconnectBtn.disabled = true;
+      demoToggleBtn.textContent = "Demo Mode: Off";
+    }
+  }
+
+  function updateDeviceCardsAndPins() {
+    const labels = {
+      fan: { on: "ON", off: "OFF" },
+      light: { on: "ON", off: "OFF" },
+      led1: { blink: "BLINKING", off: "OFF" },
+      led2: { on: "ON", off: "OFF" },
+    };
+
+    for (const [key, val] of Object.entries(state.devices)) {
+      const card = document.getElementById(`card-${key}`);
+      const pill = document.getElementById(`pill-${key}`);
+      if (card && pill) {
+        card.dataset.state = val;
+        pill.textContent = labels[key][val] || val.toUpperCase();
+      }
+    }
+
+    // Update Port 2 active-LOW pin visualizer (P2.4..P2.7 remain 1)
+    let p2Value = 0xff;
+    const pinMap = [
+      { bit: 0, key: "fan", id: "pin-p20" },
+      { bit: 1, key: "light", id: "pin-p21" },
+      { bit: 2, key: "led1", id: "pin-p22" },
+      { bit: 3, key: "led2", id: "pin-p23" },
+    ];
+
+    for (const pin of pinMap) {
+      const box = document.getElementById(pin.id);
+      const valEl = box?.querySelector(".pin-val");
+      const devState = state.devices[pin.key];
+
+      box?.classList.remove("active", "blinking");
+      if (devState === "on") {
+        p2Value &= ~(1 << pin.bit);
+        box?.classList.add("active");
+        if (valEl) valEl.textContent = "0 (LOW / ON)";
+      } else if (devState === "blink") {
+        p2Value &= ~(1 << pin.bit);
+        box?.classList.add("blinking");
+        if (valEl) valEl.textContent = "0 ↔ 1 (BLINK)";
+      } else {
+        if (valEl) valEl.textContent = "1 (HIGH / OFF)";
+      }
+    }
+
+    p2Hex.textContent = `P2 = 0x${p2Value.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  function applyCommandToLocalState(cmd) {
+    switch (cmd) {
+      case "1":
+        state.devices.fan = "on";
+        break;
+      case "2":
+        state.devices.fan = "off";
+        break;
+      case "3":
+        state.devices.light = "on";
+        break;
+      case "4":
+        state.devices.light = "off";
+        break;
+      case "5":
+        state.devices.led1 = "blink";
+        break;
+      case "6":
+        state.devices.led1 = "off";
+        break;
+      case "7":
+        state.devices.led2 = "on";
+        break;
+      case "8":
+        state.devices.led2 = "off";
+        break;
+      default:
+        break;
+    }
+    updateDeviceCardsAndPins();
+  }
+
+  async function transmitRaw(text) {
+    if (state.mode === "none") {
+      appendLog("err", `Blocked TX '${text}': connect Bluetooth or enable Demo Mode first.`);
+      showNotice("Not connected yet. Click one of the Bluetooth connect buttons or toggle Demo Mode.");
+      return false;
+    }
+
+    if (state.mode === "demo") {
+      const desc = COMMAND_DESCRIPTIONS[text] ? ` — ${COMMAND_DESCRIPTIONS[text]}` : "";
+      appendLog("tx", `DEMO TX '${text}'${desc}`);
+      for (const ch of text) {
+        applyCommandToLocalState(ch);
+      }
+      return true;
+    }
+
+    const bytes = encoder.encode(text);
+
+    if (state.mode === "ble") {
+      if (!state.bleWriteChar) {
+        appendLog("err", "No writable BLE characteristic available.");
+        return false;
+      }
+      if (state.bleWriteChar.properties.writeWithoutResponse) {
+        await state.bleWriteChar.writeValueWithoutResponse(bytes);
+      } else {
+        await state.bleWriteChar.writeValue(bytes);
+      }
+    } else if (state.mode === "serial") {
+      if (!state.serialWriter) {
+        appendLog("err", "Serial port writer is not open.");
+        return false;
+      }
+      await state.serialWriter.write(bytes);
+    }
+
+    const desc = COMMAND_DESCRIPTIONS[text] ? ` — ${COMMAND_DESCRIPTIONS[text]}` : "";
+    appendLog("tx", `TX '${text}'${desc}`);
+    for (const ch of text) {
+      applyCommandToLocalState(ch);
+    }
+    return true;
+  }
+
+  function queueCommand(text, delayAfterMs = 0) {
+    state.sendQueue = state.sendQueue
+      .then(async () => {
+        const sent = await transmitRaw(text);
+        if (sent && delayAfterMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayAfterMs));
+        }
+      })
+      .catch((err) => {
+        appendLog("err", `Send failed: ${err.message || err}`);
+      });
+    return state.sendQueue;
+  }
+
+  function normalizeUuidInput(raw) {
+    const cleaned = raw.trim().toLowerCase().replace(/^0x/, "");
+    if (!cleaned) return null;
+    if (/^[0-9a-f]{4}$/.test(cleaned)) {
+      return `0000${cleaned}-0000-1000-8000-00805f9b34fb`;
+    }
+    return cleaned;
+  }
+
+  async function connectBLE() {
+    if (!("bluetooth" in navigator)) {
+      appendLog("err", "Web Bluetooth is not supported in this browser.");
+      return;
+    }
+
+    try {
+      await disconnectAll(true);
+      showNotice("");
+
+      const optionalServices = [...KNOWN_BLE_SERVICES];
+      const customSvc = normalizeUuidInput(customServiceUuid.value);
+      if (customSvc && !optionalServices.includes(customSvc)) {
+        optionalServices.unshift(customSvc);
+      }
+
+      appendLog("sys", "Scanning for BLE UART devices (HM-10 / AT-09 / BLE)...");
+      const device = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices,
+      });
+
+      device.addEventListener("gattserverdisconnected", () => {
+        if (state.mode === "ble") {
+          appendLog("sys", `BLE disconnected (${device.name || "device"}).`);
+          state.mode = "none";
+          state.bleDevice = null;
+          state.bleWriteChar = null;
+          state.bleNotifyChars = [];
+          updateConnectionUI();
+        }
+      });
+
+      const server = await device.gatt.connect();
+      const services = await server.getPrimaryServices();
+
+      let writeChar = null;
+      const notifyChars = [];
+      const preferredCharUuid = normalizeUuidInput(customCharUuid.value);
+
+      for (const service of services) {
+        const chars = await service.getCharacteristics();
+        for (const ch of chars) {
+          const uuid = ch.uuid.toLowerCase();
+          if (ch.properties.notify || ch.properties.indicate) {
+            notifyChars.push(ch);
+          }
+          if (ch.properties.write || ch.properties.writeWithoutResponse) {
+            if (preferredCharUuid && uuid === preferredCharUuid) {
+              writeChar = ch;
+            } else if (!writeChar && KNOWN_WRITE_CHARS.includes(uuid)) {
+              writeChar = ch;
+            } else if (!writeChar) {
+              writeChar = ch;
+            }
+          }
+        }
+      }
+
+      if (!writeChar) {
+        throw new Error(
+          "Connected to BLE device, but no writable UART characteristic was found. If using HC-05/HC-06, use the 'Connect HC-05 / HC-06 (COM Port)' button instead."
+        );
+      }
+
+      for (const ch of notifyChars) {
+        try {
+          await ch.startNotifications();
+          ch.addEventListener("characteristicvaluechanged", (event) => {
+            const text = decoder.decode(event.target.value);
+            if (text) appendLog("rx", `RX: ${text.trimEnd()}`);
+          });
+        } catch {
+          // Some characteristics advertise notify without allowing subscriptions; ignore non-fatal errors
+        }
+      }
+
+      state.mode = "ble";
+      state.bleDevice = device;
+      state.bleWriteChar = writeChar;
+      state.bleNotifyChars = notifyChars;
+      updateConnectionUI();
+      appendLog("sys", `Connected BLE: ${device.name || "Unnamed"} (char ${writeChar.uuid})`);
+    } catch (err) {
+      if (err?.name !== "NotFoundError") {
+        appendLog("err", `BLE error: ${err.message || err}`);
+        showNotice(err.message || String(err));
+      } else {
+        appendLog("sys", "BLE selection canceled.");
+      }
+    }
+  }
+
+  async function startSerialReadLoop(port) {
+    let rxBuffer = "";
+    let flushTimer = null;
+
+    const flushBuffer = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (rxBuffer.trim()) {
+        appendLog("rx", `RX: ${rxBuffer.trimEnd()}`);
+      }
+      rxBuffer = "";
+    };
+
+    try {
+      while (port.readable && state.mode === "serial") {
+        const reader = port.readable.getReader();
+        state.serialReader = reader;
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              rxBuffer += decoder.decode(value, { stream: true });
+              const lines = rxBuffer.split(/\r?\n/);
+              rxBuffer = lines.pop() ?? "";
+              for (const line of lines) {
+                if (line.trim()) appendLog("rx", `RX: ${line}`);
+              }
+              if (flushTimer) clearTimeout(flushTimer);
+              if (rxBuffer) {
+                flushTimer = setTimeout(flushBuffer, 120);
+              }
+            }
+          }
+        } finally {
+          flushBuffer();
+          reader.releaseLock();
+          state.serialReader = null;
+        }
+      }
+    } catch (err) {
+      if (state.mode === "serial") {
+        appendLog("err", `Serial read ended: ${err.message || err}`);
+      }
+    }
+  }
+
+  async function connectSerial() {
+    if (!("serial" in navigator)) {
+      appendLog("err", "Web Serial is not supported in this browser (use desktop Chrome or Edge).");
+      return;
+    }
+
+    try {
+      await disconnectAll(true);
+      showNotice("");
+
+      const baudRate = Number(baudSelect.value) || 9600;
+      const port = await navigator.serial.requestPort();
+      await port.open({ baudRate });
+
+      state.mode = "serial";
+      state.serialPort = port;
+      state.serialWriter = port.writable.getWriter();
+      updateConnectionUI();
+      appendLog("sys", `Connected COM port at ${baudRate} baud.`);
+
+      port.addEventListener("disconnect", () => {
+        if (state.mode === "serial") {
+          appendLog("sys", "Serial port disconnected.");
+          disconnectAll(true);
+        }
+      });
+
+      startSerialReadLoop(port);
+    } catch (err) {
+      if (err?.name !== "NotFoundError") {
+        appendLog("err", `Serial error: ${err.message || err}`);
+        showNotice(
+          `${err.message || err} (Tip: if Windows gives access/port errors for HC-05, pick the Outgoing Bluetooth COM port and ensure no other serial monitor has it open.)`
+        );
+      } else {
+        appendLog("sys", "Serial port selection canceled.");
+      }
+    }
+  }
+
+  async function disconnectAll(silent = false) {
+    const prevMode = state.mode;
+    state.mode = "none";
+
+    if (state.serialReader) {
+      try {
+        await state.serialReader.cancel();
+      } catch {}
+      state.serialReader = null;
+    }
+
+    if (state.serialWriter) {
+      try {
+        state.serialWriter.releaseLock();
+      } catch {}
+      state.serialWriter = null;
+    }
+
+    if (state.serialPort) {
+      try {
+        await state.serialPort.close();
+      } catch {}
+      state.serialPort = null;
+    }
+
+    if (state.bleDevice?.gatt?.connected) {
+      try {
+        state.bleDevice.gatt.disconnect();
+      } catch {}
+    }
+    state.bleDevice = null;
+    state.bleWriteChar = null;
+    state.bleNotifyChars = [];
+
+    updateConnectionUI();
+    if (!silent && prevMode !== "none" && prevMode !== "demo") {
+      appendLog("sys", "Disconnected.");
+    }
+  }
+
+  // Event listeners
+  connectBleBtn.addEventListener("click", connectBLE);
+  connectSerialBtn.addEventListener("click", connectSerial);
+  disconnectBtn.addEventListener("click", () => disconnectAll(false));
+
+  demoToggleBtn.addEventListener("click", async () => {
+    if (state.mode === "demo") {
+      state.mode = "none";
+      updateConnectionUI();
+      appendLog("sys", "Demo Mode disabled.");
+    } else {
+      await disconnectAll(true);
+      showNotice("");
+      state.mode = "demo";
+      updateConnectionUI();
+      appendLog("sys", "Demo Mode enabled — controls simulate 8051 Port 2 states.");
+    }
+  });
+
+  document.querySelectorAll("[data-cmd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cmd = btn.dataset.cmd;
+      if (cmd) queueCommand(cmd);
+    });
+  });
+
+  // Space burst commands by 250ms so 8051 main loop (which runs a 200ms blink delay) catches every byte
+  allOnBtn.addEventListener("click", () => {
+    if (state.mode === "none") {
+      queueCommand("1");
+      return;
+    }
+    for (const cmd of ["1", "3", "5", "7"]) {
+      queueCommand(cmd, 250);
+    }
+  });
+
+  allOffBtn.addEventListener("click", () => {
+    if (state.mode === "none") {
+      queueCommand("6");
+      return;
+    }
+    for (const cmd of ["6", "2", "4", "8"]) {
+      queueCommand(cmd, 250);
+    }
+  });
+
+  rawSendForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = rawInput.value.trim();
+    if (!text) return;
+    queueCommand(text);
+    rawInput.value = "";
+  });
+
+  clearLogBtn.addEventListener("click", () => {
+    logBox.innerHTML = "";
+  });
+
+  // Initialize
+  checkBrowserCapabilities();
+  updateConnectionUI();
+  updateDeviceCardsAndPins();
+  appendLog("sys", "Ready. Connect your Bluetooth module or enable Demo Mode.");
+})();

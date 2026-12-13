@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Home 8051 — Bluetooth Control</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" />
+            <path d="M10 21v-6h4v6" />
+          </svg>
+        </div>
+        <div>
+          <h1>Smart Home 8051</h1>
+          <p class="subtitle">AT89S52 / AT89C51 UART Bluetooth Controller &middot; 9600 baud</p>
+        </div>
+      </div>
+
+      <div class="status-group">
+        <span id="connectionBadge" class="badge badge-offline">
+          <span class="dot"></span>
+          <span id="connectionText">Disconnected</span>
+        </span>
+        <button id="demoToggleBtn" class="btn btn-ghost" type="button" title="Preview controls without hardware">
+          Demo Mode: Off
+        </button>
+      </div>
+    </header>
+
+    <section class="panel connection-panel" aria-label="Bluetooth connection">
+      <div class="connection-header">
+        <div>
+          <h2>Bluetooth Connection</h2>
+          <p id="deviceMeta" class="muted">
+            Choose BLE (HM-10 / AT-09) for mobile &amp; desktop, or Bluetooth COM (HC-05 / HC-06) on desktop Chrome/Edge.
+          </p>
+        </div>
+        <div class="baud-wrap">
+          <label for="baudSelect">Baud Rate</label>
+          <select id="baudSelect">
+            <option value="9600" selected>9600 (8051 default)</option>
+            <option value="38400">38400</option>
+            <option value="115200">115200</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="connection-actions">
+        <button id="connectBleBtn" class="btn btn-primary" type="button">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11" />
+          </svg>
+          Connect BLE (HM-10 / AT-09)
+        </button>
+
+        <button id="connectSerialBtn" class="btn btn-secondary" type="button">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="7" width="16" height="10" rx="2" />
+            <path d="M8 7V4m8 3V4M8 17v3m8-3v3" />
+          </svg>
+          Connect HC-05 / HC-06 (COM Port)
+        </button>
+
+        <button id="disconnectBtn" class="btn btn-danger" type="button" disabled>
+          Disconnect
+        </button>
+      </div>
+
+      <div id="browserNotice" class="notice" hidden></div>
+
+      <details class="advanced-ble">
+        <summary>How HC-05 / HC-06 vs HM-10 works &amp; Custom BLE UUIDs</summary>
+        <div class="advanced-grid">
+          <div class="help-box">
+            <strong>Using HC-05 or HC-06 (Classic Bluetooth):</strong>
+            <ol>
+              <li>Pair your HC-05/HC-06 once in Windows/macOS Bluetooth settings (PIN is usually <code>1234</code> or <code>0000</code>).</li>
+              <li>Click <strong>Connect HC-05 / HC-06 (COM Port)</strong> above in Chrome or Edge.</li>
+              <li>Pick the outgoing <em>Standard Serial over Bluetooth link</em> COM port.</li>
+            </ol>
+            <p class="muted small">Note: Web browsers cannot open Classic Bluetooth SPP on phones; use a BLE module (like HM-10) for mobile browser control.</p>
+          </div>
+          <div class="uuid-box">
+            <strong>Optional BLE Service / Write UUID Override</strong>
+            <label>
+              Service UUID
+              <input id="customServiceUuid" type="text" placeholder="e.g. 0000ffe0-0000-1000-8000-00805f9b34fb" />
+            </label>
+            <label>
+              TX / Write Characteristic UUID
+              <input id="customCharUuid" type="text" placeholder="e.g. 0000ffe1-0000-1000-8000-00805f9b34fb" />
+            </label>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="toolbar" aria-label="Master controls">
+      <div class="toolbar-title">
+        <h2>Appliances &amp; LEDs</h2>
+        <span class="muted">Active-LOW outputs on Port 2 (<code>P2.0</code> – <code>P2.3</code>)</span>
+      </div>
+      <div class="master-buttons">
+        <button id="allOnBtn" class="btn btn-outline" type="button">All ON</button>
+        <button id="allOffBtn" class="btn btn-outline" type="button">All OFF</button>
+      </div>
+    </section>
+
+    <main class="device-grid">
+      <!-- Fan Card -->
+      <article class="card" id="card-fan" data-state="off">
+        <div class="card-head">
+          <div class="device-icon icon-fan" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="2.2" />
+              <path d="M12 9.8C12 6 15 4 16.5 6.2C17.8 8.2 14.8 10.6 13.8 11" />
+              <path d="M14.2 12C18 12 20 15 17.8 16.5C15.8 17.8 13.4 14.8 13 13.8" />
+              <path d="M12 14.2C12 18 9 20 7.5 17.8C6.2 15.8 9.2 13.4 10.2 13" />
+              <path d="M9.8 12C6 12 4 9 6.2 7.5C8.2 6.2 10.6 9.2 11 10.2" />
+            </svg>
+          </div>
+          <span class="state-pill" id="pill-fan">OFF</span>
+        </div>
+        <h3>Fan</h3>
+        <p class="pin-tag">Pin <code>P2.0</code> &middot; Relay 1</p>
+        <div class="card-actions">
+          <button class="btn btn-on" type="button" data-device="fan" data-cmd="1" data-action="on">
+            Turn ON <code>1</code>
+          </button>
+          <button class="btn btn-off" type="button" data-device="fan" data-cmd="2" data-action="off">
+            Turn OFF <code>2</code>
+          </button>
+        </div>
+      </article>
+
+      <!-- Light Card -->
+      <article class="card" id="card-light" data-state="off">
+        <div class="card-head">
+          <div class="device-icon icon-light" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M9 18h6" />
+              <path d="M10 21h4" />
+              <path d="M12 3a6 6 0 0 0-4 10.5c.7.6 1 1.5 1 2.5h6c0-1 .3-1.9 1-2.5A6 6 0 0 0 12 3z" />
+            </svg>
+          </div>
+          <span class="state-pill" id="pill-light">OFF</span>
+        </div>
+        <h3>Light</h3>
+        <p class="pin-tag">Pin <code>P2.1</code> &middot; Relay 2</p>
+        <div class="card-actions">
+          <button class="btn btn-on" type="button" data-device="light" data-cmd="3" data-action="on">
+            Turn ON <code>3</code>
+          </button>
+          <button class="btn btn-off" type="button" data-device="light" data-cmd="4" data-action="off">
+            Turn OFF <code>4</code>
+          </button>
+        </div>
+      </article>
+
+      <!-- Blinking LED Card -->
+      <article class="card" id="card-led1" data-state="off">
+        <div class="card-head">
+          <div class="device-icon icon-led1" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 2v3M4.9 4.9l2.1 2.1M2 12h3M19 12h3M17 7l2.1-2.1" />
+              <path d="M8 14a4 4 0 1 1 8 0v3H8v-3z" />
+              <path d="M10 17v4m4-4v4" />
+            </svg>
+          </div>
+          <span class="state-pill" id="pill-led1">OFF</span>
+        </div>
+        <h3>LED 1 (Blinking)</h3>
+        <p class="pin-tag">Pin <code>P2.2</code> &middot; Status / Alert</p>
+        <div class="card-actions">
+          <button class="btn btn-on" type="button" data-device="led1" data-cmd="5" data-action="blink">
+            Start Blink <code>5</code>
+          </button>
+          <button class="btn btn-off" type="button" data-device="led1" data-cmd="6" data-action="off">
+            Stop &amp; OFF <code>6</code>
+          </button>
+        </div>
+      </article>
+
+      <!-- Second LED Card -->
+      <article class="card" id="card-led2" data-state="off">
+        <div class="card-head">
+          <div class="device-icon icon-led2" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M8 13a4 4 0 1 1 8 0v4H8v-4z" />
+              <path d="M7 17h10M10 17v4m4-4v4" />
+            </svg>
+          </div>
+          <span class="state-pill" id="pill-led2">OFF</span>
+        </div>
+        <h3>LED 2</h3>
+        <p class="pin-tag">Pin <code>P2.3</code> &middot; Relay 3 / LED</p>
+        <div class="card-actions">
+          <button class="btn btn-on" type="button" data-device="led2" data-cmd="7" data-action="on">
+            Turn ON <code>7</code>
+          </button>
+          <button class="btn btn-off" type="button" data-device="led2" data-cmd="8" data-action="off">
+            Turn OFF <code>8</code>
+          </button>
+        </div>
+      </article>
+    </main>
+
+    <section class="bottom-grid">
+      <!-- Port 2 Register View -->
+      <section class="panel" aria-label="Port 2 state">
+        <div class="panel-head">
+          <h2>8051 Port 2 State</h2>
+          <span id="p2Hex" class="mono-pill">P2 = 0xFF</span>
+        </div>
+        <div class="pins-row">
+          <div class="pin-box" id="pin-p20">
+            <span class="pin-name">P2.0</span>
+            <span class="pin-label">Fan</span>
+            <span class="pin-val">1 (HIGH)</span>
+          </div>
+          <div class="pin-box" id="pin-p21">
+            <span class="pin-name">P2.1</span>
+            <span class="pin-label">Light</span>
+            <span class="pin-val">1 (HIGH)</span>
+          </div>
+          <div class="pin-box" id="pin-p22">
+            <span class="pin-name">P2.2</span>
+            <span class="pin-label">LED 1</span>
+            <span class="pin-val">1 (HIGH)</span>
+          </div>
+          <div class="pin-box" id="pin-p23">
+            <span class="pin-name">P2.3</span>
+            <span class="pin-label">LED 2</span>
+            <span class="pin-val">1 (HIGH)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Serial Console -->
+      <section class="panel" aria-label="UART Serial Log">
+        <div class="panel-head">
+          <h2>Bluetooth Serial Log</h2>
+          <button id="clearLogBtn" class="btn btn-ghost btn-sm" type="button">Clear</button>
+        </div>
+
+        <form id="rawSendForm" class="raw-form">
+          <input id="rawInput" type="text" maxlength="32" placeholder="Send raw command (e.g. 1..8)" autocomplete="off" />
+          <button class="btn btn-outline btn-sm" type="submit">Send</button>
+        </form>
+
+        <div id="logBox" class="log-box" role="log" aria-live="polite"></div>
+      </section>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
