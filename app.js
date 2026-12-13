@@ -59,6 +59,7 @@
     bleDevice: null,
     bleWriteChar: null,
     bleNotifyChars: [],
+    blePreferWithResponse: false,
     bleReconnectAttempts: 0,
     bleReconnectPromise: null,
     bleDisconnectListener: null,
@@ -317,6 +318,56 @@
     updateDeviceCardsAndPins();
   }
 
+  function withTimeout(promise, ms, label) {
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`${label} timed out after ${ms}ms`));
+      }, ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async function writeBleWithMethod(char, chunk, useWithResponse) {
+    if (useWithResponse) {
+      if (typeof char.writeValueWithResponse === "function") {
+        await withTimeout(char.writeValueWithResponse(chunk), 4000, "BLE write (with response)");
+      } else {
+        await withTimeout(char.writeValue(chunk), 4000, "BLE write");
+      }
+      return;
+    }
+    await withTimeout(char.writeValueWithoutResponse(chunk), 4000, "BLE write (no response)");
+  }
+
+  async function writeBleBytes(char, bytes) {
+    const canNoResp = Boolean(char.properties.writeWithoutResponse);
+    const canWithResp = Boolean(char.properties.write);
+    const useWithRespFirst = (state.blePreferWithResponse && canWithResp) || !canNoResp;
+
+    for (let offset = 0; offset < bytes.length; offset += 20) {
+      const chunk = bytes.slice(offset, offset + 20);
+      try {
+        await writeBleWithMethod(char, chunk, useWithRespFirst);
+      } catch (err) {
+        if (!useWithRespFirst && canWithResp) {
+          state.blePreferWithResponse = true;
+          appendLog("sys", "Switching BLE writes to writeWithResponse mode...");
+          await writeBleWithMethod(char, chunk, true);
+        } else if (useWithRespFirst && canNoResp) {
+          state.blePreferWithResponse = false;
+          appendLog("sys", "Switching BLE writes to writeWithoutResponse mode...");
+          await writeBleWithMethod(char, chunk, false);
+        } else {
+          throw err;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  }
+
   async function transmitRaw(text) {
     if (state.mode === "none") {
       appendLog("err", `Blocked TX '${text}': connect Bluetooth or enable Demo Mode first.`);
@@ -338,23 +389,17 @@
     if (state.mode === "ble") {
       if (state.bleDevice && !state.bleDevice.gatt?.connected) {
         appendLog("sys", "BLE link dropped — reconnecting before send...");
-        await reconnectBle(state.bleDevice, state.connectAttemptId);
+        await withTimeout(
+          reconnectBle(state.bleDevice, state.connectAttemptId),
+          7000,
+          "BLE reconnect"
+        );
       }
       if (!state.bleWriteChar) {
         appendLog("err", "No writable BLE characteristic available.");
         return false;
       }
-      if (state.bleWriteChar.properties.writeWithoutResponse) {
-        for (let offset = 0; offset < bytes.length; offset += 20) {
-          const chunk = bytes.slice(offset, offset + 20);
-          await state.bleWriteChar.writeValueWithoutResponse(chunk);
-        }
-      } else {
-        for (let offset = 0; offset < bytes.length; offset += 20) {
-          const chunk = bytes.slice(offset, offset + 20);
-          await state.bleWriteChar.writeValue(chunk);
-        }
-      }
+      await writeBleBytes(state.bleWriteChar, bytes);
     } else if (state.mode === "serial") {
       if (!state.serialWriter) {
         appendLog("err", "Serial port writer is not open.");
@@ -372,7 +417,8 @@
   }
 
   function queueCommand(text, delayAfterMs = 0) {
-    state.sendQueue = state.sendQueue
+    const next = state.sendQueue
+      .catch(() => {})
       .then(async () => {
         const sent = await transmitRaw(text);
         if (sent && delayAfterMs > 0) {
@@ -382,7 +428,8 @@
       .catch((err) => {
         appendLog("err", `Send failed: ${err.message || err}`);
       });
-    return state.sendQueue;
+    state.sendQueue = next;
+    return next;
   }
 
   function normalizeUuidInput(raw) {
@@ -456,7 +503,8 @@
       if (!isReconnect) {
         const charNames = chars.map((c) => {
           const flags = [];
-          if (c.properties.write || c.properties.writeWithoutResponse) flags.push("write");
+          if (c.properties.write) flags.push("write-resp");
+          if (c.properties.writeWithoutResponse) flags.push("write-no-resp");
           if (c.properties.notify || c.properties.indicate) flags.push("notify");
           if (c.properties.read) flags.push("read");
           return `${c.uuid} [${flags.join("/") || "none"}]`;
@@ -552,12 +600,21 @@
     state.bleDevice = device;
     state.bleWriteChar = writeChar;
     state.bleNotifyChars = notifyChars;
-    if (!isReconnect) state.bleReconnectAttempts = 0;
+    if (!isReconnect) {
+      state.blePreferWithResponse = false;
+      state.bleReconnectAttempts = 0;
+    }
     updateConnectionUI();
     appendLog(
       "sys",
       `${isReconnect ? "Reconnected" : "Connected"} BLE: ${device.name || "Unnamed"} (write char ${writeChar.uuid})`
     );
+    if (!isReconnect && /Android/i.test(navigator.userAgent)) {
+      appendLog(
+        "sys",
+        "Android tip: if a 'Pair with HC-05?' notification appears, tap Pair so Android doesn't drop the link after 30s."
+      );
+    }
     return true;
   }
 
@@ -866,5 +923,5 @@
   checkBrowserCapabilities();
   updateConnectionUI();
   updateDeviceCardsAndPins();
-  appendLog("sys", "Ready (v2.1). Connect your Bluetooth module or enable Demo Mode.");
+  appendLog("sys", "Ready (v2.2). Connect your Bluetooth module or enable Demo Mode.");
 })();
