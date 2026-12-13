@@ -1,19 +1,45 @@
 (() => {
   "use strict";
 
-  // Known UART-over-BLE services (HM-10 / AT-09 / JDY-08, Nordic UART, FFF0)
+  // Known UART-over-BLE services (HM-10, AT-09, MLT-BT05, JDY-08/18/23/31/33, Nordic, ISSC, Telink, Espressif)
   const KNOWN_BLE_SERVICES = [
     "0000ffe0-0000-1000-8000-00805f9b34fb",
+    "0000ffe5-0000-1000-8000-00805f9b34fb",
     "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
     "0000fff0-0000-1000-8000-00805f9b34fb",
+    "0000ae00-0000-1000-8000-00805f9b34fb",
+    "0000ae30-0000-1000-8000-00805f9b34fb",
+    "0000ff00-0000-1000-8000-00805f9b34fb",
+    "0000ffb0-0000-1000-8000-00805f9b34fb",
+    "0000abf0-0000-1000-8000-00805f9b34fb",
+    "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+    "0003cdd0-0000-1000-8000-00805f9b0131",
+    "00001800-0000-1000-8000-00805f9b34fb",
+    "00001801-0000-1000-8000-00805f9b34fb",
   ];
 
   const KNOWN_WRITE_CHARS = [
     "0000ffe1-0000-1000-8000-00805f9b34fb",
+    "0000ffe2-0000-1000-8000-00805f9b34fb",
+    "0000ffe9-0000-1000-8000-00805f9b34fb",
     "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
     "0000fff2-0000-1000-8000-00805f9b34fb",
     "0000fff1-0000-1000-8000-00805f9b34fb",
+    "0000ae01-0000-1000-8000-00805f9b34fb",
+    "0000ae02-0000-1000-8000-00805f9b34fb",
+    "0000ae3a-0000-1000-8000-00805f9b34fb",
+    "0000ff02-0000-1000-8000-00805f9b34fb",
+    "0000ff01-0000-1000-8000-00805f9b34fb",
+    "0000abf1-0000-1000-8000-00805f9b34fb",
+    "49535343-8841-43f4-a8d4-ecbe34729bb3",
+    "0003cdd2-0000-1000-8000-00805f9b0131",
   ];
+
+  const BT_SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
+  const STANDARD_GAP_GATT = new Set([
+    "00001800-0000-1000-8000-00805f9b34fb",
+    "00001801-0000-1000-8000-00805f9b34fb",
+  ]);
 
   const COMMAND_DESCRIPTIONS = {
     "1": "Fan ON (P2.0 = LOW)",
@@ -88,14 +114,25 @@
     logBox.scrollTop = logBox.scrollHeight;
   }
 
-  function showNotice(text) {
+  function showNotice(text, action = null) {
+    browserNotice.innerHTML = "";
     if (!text) {
       browserNotice.hidden = true;
-      browserNotice.textContent = "";
       return;
     }
+    const span = document.createElement("span");
+    span.textContent = text;
+    browserNotice.appendChild(span);
+
+    if (action?.label && typeof action.onClick === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-outline btn-sm";
+      btn.textContent = action.label;
+      btn.addEventListener("click", action.onClick);
+      browserNotice.appendChild(btn);
+    }
     browserNotice.hidden = false;
-    browserNotice.textContent = text;
   }
 
   function checkBrowserCapabilities() {
@@ -140,7 +177,7 @@
       connectionBadge.classList.add("badge-offline");
       connectionText.textContent = "Disconnected";
       deviceMeta.textContent =
-        "Choose BLE (HM-10 / AT-09) for mobile & desktop, or Bluetooth COM (HC-05 / HC-06) on desktop Chrome/Edge.";
+        "Supports BLE UART modules (HM-10 / AT-09 / BLE HC-05) and Classic HC-05 / HC-06 via Bluetooth SPP / COM.";
       disconnectBtn.disabled = true;
       demoToggleBtn.textContent = "Demo Mode: Off";
     }
@@ -250,9 +287,15 @@
         return false;
       }
       if (state.bleWriteChar.properties.writeWithoutResponse) {
-        await state.bleWriteChar.writeValueWithoutResponse(bytes);
+        for (let offset = 0; offset < bytes.length; offset += 20) {
+          const chunk = bytes.slice(offset, offset + 20);
+          await state.bleWriteChar.writeValueWithoutResponse(chunk);
+        }
       } else {
-        await state.bleWriteChar.writeValue(bytes);
+        for (let offset = 0; offset < bytes.length; offset += 20) {
+          const chunk = bytes.slice(offset, offset + 20);
+          await state.bleWriteChar.writeValue(chunk);
+        }
       }
     } else if (state.mode === "serial") {
       if (!state.serialWriter) {
@@ -293,11 +336,27 @@
     return cleaned;
   }
 
+  async function connectGattWithRetry(device) {
+    try {
+      return await device.gatt.connect();
+    } catch (firstErr) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        return await device.gatt.connect();
+      } catch {
+        throw firstErr;
+      }
+    }
+  }
+
   async function connectBLE() {
     if (!("bluetooth" in navigator)) {
       appendLog("err", "Web Bluetooth is not supported in this browser.");
       return;
     }
+
+    let selectedDevice = null;
+    let stage = "select";
 
     try {
       await disconnectAll(true);
@@ -309,11 +368,12 @@
         optionalServices.unshift(customSvc);
       }
 
-      appendLog("sys", "Scanning for BLE UART devices (HM-10 / AT-09 / BLE)...");
+      appendLog("sys", "Scanning for BLE UART devices (HM-10 / AT-09 / BLE HC-05)...");
       const device = await navigator.bluetooth.requestDevice({
         acceptAllDevices: true,
         optionalServices,
       });
+      selectedDevice = device;
 
       device.addEventListener("gattserverdisconnected", () => {
         if (state.mode === "ble") {
@@ -326,15 +386,40 @@
         }
       });
 
-      const server = await device.gatt.connect();
-      const services = await server.getPrimaryServices();
+      stage = "gatt";
+      appendLog("sys", `Connecting GATT to ${device.name || "selected device"}...`);
+      const server = await connectGattWithRetry(device);
+
+      stage = "services";
+      let services = [];
+      try {
+        services = await server.getPrimaryServices();
+      } catch (svcErr) {
+        if (svcErr?.name === "NotFoundError") {
+          services = [];
+        } else {
+          throw svcErr;
+        }
+      }
 
       let writeChar = null;
       const notifyChars = [];
       const preferredCharUuid = normalizeUuidInput(customCharUuid.value);
 
       for (const service of services) {
+        const svcUuid = service.uuid.toLowerCase();
         const chars = await service.getCharacteristics();
+        const charNames = chars.map((c) => {
+          const flags = [];
+          if (c.properties.write || c.properties.writeWithoutResponse) flags.push("write");
+          if (c.properties.notify || c.properties.indicate) flags.push("notify");
+          if (c.properties.read) flags.push("read");
+          return `${c.uuid} [${flags.join("/") || "none"}]`;
+        });
+        appendLog("sys", `BLE service ${svcUuid}: ${charNames.join(", ") || "no chars"}`);
+
+        if (STANDARD_GAP_GATT.has(svcUuid)) continue;
+
         for (const ch of chars) {
           const uuid = ch.uuid.toLowerCase();
           if (ch.properties.notify || ch.properties.indicate) {
@@ -354,7 +439,7 @@
 
       if (!writeChar) {
         throw new Error(
-          "Connected to BLE device, but no writable UART characteristic was found. If using HC-05/HC-06, use the 'Connect HC-05 / HC-06 (COM Port)' button instead."
+          `No writable BLE UART service matched "${device.name || "device"}".`
         );
       }
 
@@ -375,14 +460,34 @@
       state.bleWriteChar = writeChar;
       state.bleNotifyChars = notifyChars;
       updateConnectionUI();
-      appendLog("sys", `Connected BLE: ${device.name || "Unnamed"} (char ${writeChar.uuid})`);
+      appendLog("sys", `Connected BLE: ${device.name || "Unnamed"} (write char ${writeChar.uuid})`);
     } catch (err) {
-      if (err?.name !== "NotFoundError") {
-        appendLog("err", `BLE error: ${err.message || err}`);
-        showNotice(err.message || String(err));
-      } else {
+      if (err?.name === "NotFoundError" && stage === "select") {
         appendLog("sys", "BLE selection canceled.");
+        return;
       }
+
+      const devName = selectedDevice?.name || "this device";
+      const looksLikeClassicHc = /hc-?0[56]|spp/i.test(devName);
+      let userMsg = `Could not connect to "${devName}" over BLE (${err.message || err}).`;
+
+      if (stage === "gatt" || looksLikeClassicHc) {
+        userMsg =
+          `Could not connect to "${devName}" as BLE (${err.message || err}). ` +
+          `Standard HC-05/HC-06 uses Classic Bluetooth SPP (not BLE): pair it in Windows Bluetooth Settings first (PIN 1234/0000), then click "Connect Classic HC-05 / HC-06 (SPP / COM)". ` +
+          `If it is a BLE clone with a non-standard UUID, enter its Service & Characteristic UUIDs below.`;
+      } else if (stage === "services") {
+        userMsg +=
+          " Open the Custom BLE UUID section below and enter the module's Service & Write Characteristic UUIDs (visible in nRF Connect).";
+      }
+
+      appendLog("err", `BLE error (${stage}): ${err.message || err}`);
+      showNotice(
+        userMsg,
+        "serial" in navigator
+          ? { label: "Try Classic HC-05 (SPP / COM)", onClick: connectSerial }
+          : null
+      );
     }
   }
 
@@ -446,14 +551,35 @@
       showNotice("");
 
       const baudRate = Number(baudSelect.value) || 9600;
-      const port = await navigator.serial.requestPort();
+      appendLog(
+        "sys",
+        "Opening serial/Bluetooth SPP picker (for Classic HC-05, pair it in Windows Bluetooth Settings first)..."
+      );
+      let port;
+      try {
+        port = await navigator.serial.requestPort({
+          allowedBluetoothServiceClassIds: [BT_SPP_UUID],
+        });
+      } catch (optErr) {
+        if (optErr?.name === "TypeError") {
+          port = await navigator.serial.requestPort();
+        } else {
+          throw optErr;
+        }
+      }
+
       await port.open({ baudRate });
+      const info = typeof port.getInfo === "function" ? port.getInfo() : {};
+      const isBtSpp = Boolean(info?.bluetoothServiceClassId);
 
       state.mode = "serial";
       state.serialPort = port;
       state.serialWriter = port.writable.getWriter();
       updateConnectionUI();
-      appendLog("sys", `Connected COM port at ${baudRate} baud.`);
+      appendLog(
+        "sys",
+        `Connected ${isBtSpp ? "Bluetooth SPP" : "Serial/COM port"} at ${baudRate} baud.`
+      );
 
       port.addEventListener("disconnect", () => {
         if (state.mode === "serial") {
@@ -467,7 +593,7 @@
       if (err?.name !== "NotFoundError") {
         appendLog("err", `Serial error: ${err.message || err}`);
         showNotice(
-          `${err.message || err} (Tip: if Windows gives access/port errors for HC-05, pick the Outgoing Bluetooth COM port and ensure no other serial monitor has it open.)`
+          `${err.message || err} — Make sure HC-05 is powered on, paired in Windows Bluetooth Settings (PIN 1234/0000), and if choosing a COM port pick the Outgoing port.`
         );
       } else {
         appendLog("sys", "Serial port selection canceled.");

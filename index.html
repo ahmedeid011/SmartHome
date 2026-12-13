@@ -39,7 +39,7 @@
         <div>
           <h2>Bluetooth Connection</h2>
           <p id="deviceMeta" class="muted">
-            Choose BLE (HM-10 / AT-09) for mobile &amp; desktop, or Bluetooth COM (HC-05 / HC-06) on desktop Chrome/Edge.
+            Supports BLE UART modules (HM-10 / AT-09 / BLE HC-05) and Classic HC-05 / HC-06 via Bluetooth SPP / COM.
           </p>
         </div>
         <div class="baud-wrap">
@@ -57,7 +57,7 @@
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11" />
           </svg>
-          Connect BLE (HM-10 / AT-09)
+          Connect BLE (HM-10 / BLE HC-05)
         </button>
 
         <button id="connectSerialBtn" class="btn btn-secondary" type="button">
@@ -65,7 +65,7 @@
             <rect x="4" y="7" width="16" height="10" rx="2" />
             <path d="M8 7V4m8 3V4M8 17v3m8-3v3" />
           </svg>
-          Connect HC-05 / HC-06 (COM Port)
+          Connect Classic HC-05 / HC-06 (SPP / COM)
         </button>
 
         <button id="disconnectBtn" class="btn btn-danger" type="button" disabled>
@@ -79,13 +79,13 @@
         <summary>How HC-05 / HC-06 vs HM-10 works &amp; Custom BLE UUIDs</summary>
         <div class="advanced-grid">
           <div class="help-box">
-            <strong>Using HC-05 or HC-06 (Classic Bluetooth):</strong>
+            <strong>Using HC-05 or HC-06:</strong>
             <ol>
-              <li>Pair your HC-05/HC-06 once in Windows/macOS Bluetooth settings (PIN is usually <code>1234</code> or <code>0000</code>).</li>
-              <li>Click <strong>Connect HC-05 / HC-06 (COM Port)</strong> above in Chrome or Edge.</li>
-              <li>Pick the outgoing <em>Standard Serial over Bluetooth link</em> COM port.</li>
+              <li>If your module is a <strong>BLE / Dual-Mode</strong> clone labeled HC-05, click <strong>Connect BLE (HM-10 / BLE HC-05)</strong>.</li>
+              <li>If it is a <strong>Classic Bluetooth (SPP)</strong> HC-05, pair it in Windows/macOS Bluetooth settings first (PIN is usually <code>1234</code> or <code>0000</code>), then click <strong>Connect Classic HC-05 / HC-06 (SPP / COM)</strong> in desktop Chrome or Edge.</li>
+              <li>Pick the HC-05 Bluetooth port (or its outgoing <em>Standard Serial over Bluetooth link</em> COM port).</li>
             </ol>
-            <p class="muted small">Note: Web browsers cannot open Classic Bluetooth SPP on phones; use a BLE module (like HM-10) for mobile browser control.</p>
+            <p class="muted small">Note: Mobile browsers only support BLE (Web Bluetooth), not Classic Bluetooth SPP.</p>
           </div>
           <div class="uuid-box">
             <strong>Optional BLE Service / Write UUID Override</strong>
