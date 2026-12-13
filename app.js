@@ -141,21 +141,69 @@
     browserNotice.hidden = false;
   }
 
-  function checkBrowserCapabilities() {
+  async function isBraveBrowser() {
+    try {
+      if (navigator.brave && typeof navigator.brave.isBrave === "function") {
+        return await navigator.brave.isBrave();
+      }
+    } catch {}
+    return false;
+  }
+
+  function isIOSDevice() {
+    return (
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+    );
+  }
+
+  async function checkBrowserCapabilities() {
     const warnings = [];
+    const brave = await isBraveBrowser();
+
     if (!window.isSecureContext) {
       warnings.push("Bluetooth APIs require HTTPS (such as GitHub Pages) or localhost.");
     }
+
     if (!("bluetooth" in navigator)) {
       connectBleBtn.disabled = true;
-      warnings.push("Web Bluetooth (HM-10/BLE) is not supported in this browser; try Chrome or Edge.");
+      if (isIOSDevice()) {
+        warnings.push(
+          "iPhone/iPad browsers (Safari, Chrome, Brave on iOS) block Web Bluetooth. Use Chrome on Android (or the Bluefy browser on iOS), or Chrome/Edge on PC."
+        );
+      } else {
+        warnings.push("Web Bluetooth (HM-10/BLE) is not supported in this browser; try Chrome or Edge.");
+      }
+    } else if (typeof navigator.bluetooth.getAvailability === "function") {
+      try {
+        const available = await navigator.bluetooth.getAvailability();
+        if (!available) {
+          if (brave) {
+            warnings.push(
+              "Brave disables Web Bluetooth by default. Open brave://flags/#brave-web-bluetooth-api → Enabled → Relaunch (or use Chrome/Edge)."
+            );
+          } else {
+            warnings.push("Bluetooth is unavailable or turned off on this device.");
+          }
+        }
+      } catch {}
     }
+
     if (!("serial" in navigator)) {
       connectSerialBtn.disabled = true;
-      warnings.push("Web Serial (HC-05/HC-06 COM port) requires desktop Chrome or Edge.");
+      if (brave) {
+        warnings.push(
+          "Brave also disables Web Serial by default (brave://flags/#brave-web-serial-api)."
+        );
+      } else if (!isIOSDevice()) {
+        warnings.push("Web Serial (HC-05/HC-06 SPP/COM) requires desktop Chrome or Edge.");
+      }
     }
+
     if (warnings.length > 0) {
-      showNotice(warnings.join(" "));
+      const msg = warnings.join(" ");
+      showNotice(msg);
+      appendLog("sys", msg);
     }
   }
 
@@ -523,6 +571,7 @@
     state.manualDisconnect = false;
     let selectedDevice = null;
     let stage = "select";
+    const scanStartMs = Date.now();
 
     try {
       showNotice("");
@@ -554,7 +603,22 @@
       if (attemptId !== state.connectAttemptId) return;
 
       if (err?.name === "NotFoundError" && stage === "select") {
-        appendLog("sys", "BLE selection canceled.");
+        const rawMsg = String(err?.message || "");
+        const elapsedMs = Date.now() - scanStartMs;
+        const brave = await isBraveBrowser();
+        const blockedByBrowser =
+          /disabled|not allowed|unavailable|permission/i.test(rawMsg) ||
+          (elapsedMs < 150 && !/cancel/i.test(rawMsg));
+
+        if (blockedByBrowser) {
+          const hint = brave
+            ? `Brave blocked Web Bluetooth (${rawMsg || "disabled by default"}). Enable brave://flags/#brave-web-bluetooth-api and Relaunch Brave, or open this page in Chrome / Edge.`
+            : `Browser blocked Web Bluetooth (${rawMsg || "No Bluetooth adapter / permission denied"}). Check OS Bluetooth & browser site permissions, or use Chrome / Edge.`;
+          appendLog("err", hint);
+          showNotice(hint);
+        } else {
+          appendLog("sys", "BLE selection canceled.");
+        }
         return;
       }
 
